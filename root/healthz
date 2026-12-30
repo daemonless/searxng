@@ -1,0 +1,35 @@
+#!/bin/sh
+# Daemonless healthcheck for SearXNG; respects custom SEARXNG_PORT,
+# GRANIAN_PORT, IPv6 binds, or an explicit HEALTHCHECK_URL override.
+set -eu
+
+default_url="http://127.0.0.1:8080/healthz"
+if [ -n "${HEALTHCHECK_URL:-}" ] && [ "${HEALTHCHECK_URL}" != "${default_url}" ]; then
+    exec fetch -qo /dev/null -T 5 "${HEALTHCHECK_URL}"
+fi
+
+port=""
+if [ -n "${GRANIAN_PORT:-}" ]; then
+    port="${GRANIAN_PORT}"
+else
+    case "${SEARXNG_PORT:-}" in
+        ''|*[!0-9]*)
+            port="8080"
+            ;;
+        *)
+            port="${SEARXNG_PORT}"
+            ;;
+    esac
+fi
+
+bind_host="${GRANIAN_HOST:-${SEARXNG_BIND_ADDRESS:-0.0.0.0}}"
+case "${bind_host}" in
+    ::|::1|\[::\]|\[::1\])
+        probe_host="[::1]"
+        ;;
+    *)
+        probe_host="127.0.0.1"
+        ;;
+esac
+
+exec fetch -qo /dev/null -T 5 "http://${probe_host}:${port}/healthz"

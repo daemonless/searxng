@@ -1,0 +1,54 @@
+ARG BASE_VERSION=15
+FROM ghcr.io/daemonless/base-exec:${BASE_VERSION}
+
+ARG FREEBSD_ARCH=amd64
+ARG PKG_NAME="py312-searxng-devel"
+ARG PACKAGES="www/py-searxng-devel www/py-granian ca_root_nss"
+ARG HEALTHCHECK_ENDPOINT="http://127.0.0.1:{{ ports[0].port }}/healthz"
+
+ENV HEALTHCHECK_URL="${HEALTHCHECK_ENDPOINT}"
+
+# --- Metadata (Injected by Generator) ---
+LABEL org.opencontainers.image.title="{{ title }}" \
+      org.opencontainers.image.description="{{ description }}" \
+      org.opencontainers.image.source="{{ repo_url }}" \
+      org.opencontainers.image.url="{{ web_url }}" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.vendor="daemonless" \
+      org.opencontainers.image.authors="daemonless" \
+      io.daemonless.category="{{ category }}" \
+      io.daemonless.port="{{ ports[0].port }}" \
+      io.daemonless.volumes="{{ volumes | map(attribute='path') | join(',') }}" \
+{%- if mlock %}
+      org.freebsd.jail.allow.mlock="required" \
+{%- endif %}
+      io.daemonless.arch="${FREEBSD_ARCH}" \
+      io.daemonless.pkg-source="pkg" \
+      io.daemonless.pkg-name="${PKG_NAME}" \
+      io.daemonless.packages="${PACKAGES}" \
+      io.daemonless.healthcheck-url="${HEALTHCHECK_ENDPOINT}"
+
+# Install SearXNG and Granian WSGI server
+RUN pkg-slim enable && \
+    pkg update && \
+    pkg install -y ${PACKAGES} && \
+    mkdir -p /app && \
+    pkg query '%v' www/py-searxng-devel > /app/version && \
+    test -s /app/version && \
+    /usr/local/bin/granian --version && \
+    PY=$(head -1 /usr/local/bin/granian | sed 's/^#!//') && \
+    "${PY}" -c 'import granian, searx' && \
+    pkg clean -ay && \
+    rm -rf /var/cache/pkg/* /var/db/pkg/repos/* /var/db/pkg/repo-*.sqlite
+
+# Copy root filesystem
+COPY root/ /
+RUN chmod +x /daemonless/libexec/searxng /healthz
+
+CMD ["/daemonless/libexec/searxng"]
+
+# Expose
+EXPOSE {{ ports | map(attribute='port') | join(' ') }}
+
+# Volumes
+VOLUME {{ volumes | map(attribute='path') | join(' ') }}

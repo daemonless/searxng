@@ -1,0 +1,104 @@
+name: searxng
+
+x-daemonless:
+  title: "SearXNG"
+  icon: ":simple-searxng:"
+  category: "Productivity & Docs"
+  description: "Privacy-respecting, hackable metasearch engine aggregating results from over 70 search services."
+  upstream_url: "https://github.com/searxng/searxng"
+  web_url: "https://docs.searxng.org/"
+  freshports_url: "https://www.freshports.org/www/py-searxng-devel/"
+  user: "bsd"
+  mlock: false
+  appjail: true
+  community: "Discord:https://discord.gg/Kb9tkhecZT"
+
+  docs:
+    env:
+      PUID: "User ID for the application process"
+      PGID: "Group ID for the application process"
+      TZ: "Timezone for the container"
+      SEARXNG_BASE_URL:
+        desc: "Public URL when behind a reverse proxy (for example https://search.example.com/)"
+        public_url: true
+        optional: true
+        level: primary
+      SEARXNG_SECRET:
+        desc: "Signing secret key; auto-generated and saved to /config/settings.yml on first boot if unset"
+        type: secret
+        optional: true
+        level: options
+      SEARXNG_IMAGE_PROXY:
+        desc: "Proxy images through SearXNG for privacy (default true in seeded settings.yml)"
+        type: bool
+        optional: true
+        level: options
+      SEARXNG_VALKEY_URL:
+        desc: "Optional Valkey or Redis URL for rate limiting (for example valkey://valkey:6379/0)"
+        optional: true
+        level: options
+      SEARXNG_LIMITER:
+        desc: "Enable built-in bot rate limiter (requires SEARXNG_VALKEY_URL)"
+        type: bool
+        optional: true
+        level: options
+      SEARXNG_PORT:
+        desc: "HTTP listen port inside the container (default 8080; prefer host port mapping for normal changes)"
+        optional: true
+        level: advanced
+      GRANIAN_WORKERS:
+        desc: "Number of Granian worker processes (default 1)"
+        type: int
+        min: 1
+        optional: true
+        level: advanced
+    volumes:
+      /config: "Configuration (settings.yml) and favicon/query cache (/config/cache)"
+    ports:
+      8080: "Web UI"
+
+  notes: |
+    ## Configuration and secret key
+
+    On first start, `/config/settings.yml` is seeded with `use_default_settings: true`,
+    `image_proxy: true`, and a randomly generated `secret_key` (`0600`). Edit
+    `/config/settings.yml` to customize engines, themes, or search formats (such as
+    enabling `json` output for API clients); your settings merge cleanly on top of the
+    packaged defaults.
+
+    Any secret variable also supports a `*_FILE` variant (for example
+    `SEARXNG_SECRET_FILE`). For read-only or NFS-backed `/config` mounts, set
+    `TMPDIR=/tmp` so SQLite WAL caches stay on local container storage.
+
+    ## Reverse proxy and optional Valkey / Redis rate limiter
+
+    When running behind a reverse proxy, set `SEARXNG_BASE_URL` and forward
+    `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Proto`.
+
+    SearXNG runs standalone without an external cache for private and LAN deployments.
+    For public or multi-user instances, point `SEARXNG_VALKEY_URL` at a Valkey or Redis
+    instance (for example `valkey://valkey:6379/0`) and set `SEARXNG_LIMITER=true`.
+    If the limiter is enabled behind a reverse proxy, configure
+    `botdetection.trusted_proxies` in `/config/limiter.toml` so clients are not all
+    rate-limited under the proxy IP.
+
+services:
+  searxng:
+    image: ghcr.io/daemonless/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - SEARXNG_BASE_URL=
+      - SEARXNG_IMAGE_PROXY=
+      - SEARXNG_VALKEY_URL=
+      - SEARXNG_LIMITER=
+
+    volumes:
+      - /path/to/containers/searxng:/config
+
+    ports:
+      - "8080:8080"
