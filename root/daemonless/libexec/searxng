@@ -1,0 +1,97 @@
+#!/bin/sh
+# Start SearXNG via Granian; /init drops to the run user during boot, and dsu
+# drops root if invoked directly via podman exec.
+set -eu
+
+if [ "$(id -u)" -eq 0 ]; then
+    run_user="${DAEMONLESS_USER:-bsd}"
+    run_home=$(getent passwd "${run_user}" | cut -d: -f6)
+    export HOME="${run_home:-/config}" USER="${run_user}" LOGNAME="${run_user}"
+    exec dsu "${run_user}" "$0" "$@"
+fi
+
+# Load secrets from *_FILE environment variables so values reach the daemon.
+for var in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)_FILE=.*/\1_FILE/p'); do
+    base_var="${var%_FILE}"
+    eval "file_path=\${${var}-}"
+    if [ -z "${file_path}" ]; then
+        continue
+    fi
+    if [ -f "${file_path}" ] && [ -r "${file_path}" ]; then
+        val=$(tr -d '\r' < "${file_path}")
+        if [ -z "${val}" ]; then
+            echo "[searxng] Warning: secret file '${file_path}' for ${var} is empty" >&2
+        fi
+        export "${base_var}=${val}"
+    else
+        echo "[searxng] Warning: secret file '${file_path}' for ${var} not found or unreadable" >&2
+    fi
+done
+
+export HOME=/config
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
+export LC_ALL=C.UTF-8
+export LANG=C.UTF-8
+
+# Resolve TMPDIR before creating it so read-only /config with TMPDIR=/tmp works.
+export TMPDIR="${TMPDIR:-/config/cache}"
+[ -d "${TMPDIR}" ] || mkdir -p "${TMPDIR}"
+
+# Seed default /config/settings.yml atomically when SEARXNG_SETTINGS_PATH is
+# unset or targets /config (file or directory form).
+SETTINGS_PATH="${SEARXNG_SETTINGS_PATH:-/config/settings.yml}"
+case "${SETTINGS_PATH}" in
+    /config|/config/|/config/settings.yml)
+        if [ ! -f /config/settings.yml ]; then
+            echo "[searxng] Creating default /config/settings.yml..."
+            secret=$(openssl rand -hex 32)
+            (umask 077 && sed "s/__SEARXNG_SECRET__/${secret}/" /etc/searxng/settings.template.yml > /config/settings.yml.tmp)
+            mv /config/settings.yml.tmp /config/settings.yml
+        fi
+        ;;
+esac
+export SEARXNG_SETTINGS_PATH="${SETTINGS_PATH}"
+
+# Unset empty optional SEARXNG_* variables so SearXNG falls back to settings.yml
+# instead of overriding secret_key with an empty string or failing bool parsing.
+for opt in \
+    SEARXNG_SECRET \
+    SEARXNG_BASE_URL \
+    SEARXNG_VALKEY_URL \
+    SEARXNG_REDIS_URL \
+    SEARXNG_LIMITER \
+    SEARXNG_IMAGE_PROXY \
+    SEARXNG_PUBLIC_INSTANCE \
+    SEARXNG_DEBUG \
+    SEARXNG_DEBUG_LOG_LEVEL \
+    SEARXNG_BIND_ADDRESS \
+    SEARXNG_METHOD; do
+    eval "val=\${${opt}-}"
+    if [ -z "${val}" ]; then
+        unset "${opt}"
+    fi
+done
+
+# Ignore non-numeric SEARXNG_PORT injected by Kubernetes service discovery.
+case "${SEARXNG_PORT:-}" in
+    '')
+        unset SEARXNG_PORT
+        ;;
+    *[!0-9]*)
+        unset SEARXNG_PORT
+        ;;
+esac
+
+# Default to 0.0.0.0 rather than :: because FreeBSD enforces net.inet6.ip6.v6only=1
+# and jails without IPv6 fail to bind ::.
+export GRANIAN_PROCESS_NAME="${GRANIAN_PROCESS_NAME:-searxng}"
+export GRANIAN_INTERFACE="${GRANIAN_INTERFACE:-wsgi}"
+export GRANIAN_HOST="${GRANIAN_HOST:-${SEARXNG_BIND_ADDRESS:-0.0.0.0}}"
+export GRANIAN_PORT="${GRANIAN_PORT:-${SEARXNG_PORT:-8080}}"
+export GRANIAN_WEBSOCKETS="${GRANIAN_WEBSOCKETS:-false}"
+export GRANIAN_WORKERS="${GRANIAN_WORKERS:-1}"
+export GRANIAN_BLOCKING_THREADS="${GRANIAN_BLOCKING_THREADS:-4}"
+
+cd /config
+exec /usr/local/bin/granian searx.webapp:app
