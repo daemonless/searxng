@@ -31,7 +31,8 @@ LABEL org.opencontainers.image.title="SearXNG" \
       io.daemonless.packages="${PACKAGES}" \
       io.daemonless.healthcheck-url="${HEALTHCHECK_ENDPOINT}"
 
-# Install SearXNG and Granian WSGI server
+# Install SearXNG and Granian WSGI server, and fall back any curl_cffi browser
+# aliases (chrome/firefox) that run ahead of the packaged libcurl-impersonate.
 RUN pkg-slim enable && \
     pkg update && \
     pkg install -y ${PACKAGES} && \
@@ -41,6 +42,31 @@ RUN pkg-slim enable && \
     /usr/local/bin/granian --version && \
     PY=$(head -1 /usr/local/bin/granian | sed 's/^#!//') && \
     "${PY}" -c 'import granian, searx' && \
+    printf '%s\n' \
+        'import compileall, pathlib, re' \
+        'from curl_cffi import Curl' \
+        'from curl_cffi.requests import impersonate as imp' \
+        'c = Curl()' \
+        'p = pathlib.Path(imp.__file__)' \
+        's = orig = p.read_text()' \
+        'q = chr(34)' \
+        'for alias, tgt in imp.REAL_TARGET_MAP.items():' \
+        '    if c.impersonate(tgt) == 0:' \
+        '        continue' \
+        '    m = re.fullmatch(r"([a-z]+)[0-9]+[a-z]?(_[a-z]+)?", tgt)' \
+        '    assert m, f"unparsed target {tgt}"' \
+        '    pat = re.compile(m[1] + r"[0-9]+[a-z]?" + re.escape(m[2] or "") + r"$")' \
+        '    fb = next((b.value for b in reversed(list(imp.BrowserType)) if pat.fullmatch(b.value) and c.impersonate(b.value) == 0), None)' \
+        '    assert fb, f"no working curl-impersonate fallback for {alias} ({tgt})"' \
+        '    s = re.sub(f"^(DEFAULT_{alias.upper()}\\s*=\\s*{q}){re.escape(tgt)}{q}", f"\\g<1>{fb}{q}", s, flags=re.M)' \
+        '    s = re.sub(f"^(\\s*{q}{re.escape(alias)}{q}:\\s*{q}){re.escape(tgt)}{q}", f"\\g<1>{fb}{q}", s, flags=re.M)' \
+        '    print(f"[searxng] curl_cffi alias {alias}: {tgt} -> {fb}")' \
+        'if s != orig:' \
+        '    p.write_text(s)' \
+        '    for opt in (0, 1):' \
+        '        compileall.compile_file(str(p), force=True, optimize=opt, quiet=1)' \
+        | "${PY}" - && \
+    "${PY}" -c 'from curl_cffi import Curl; from curl_cffi.requests.impersonate import REAL_TARGET_MAP, resolve_latest_browser_type; c = Curl(); bad = [(k, resolve_latest_browser_type(k)) for k in REAL_TARGET_MAP if c.impersonate(resolve_latest_browser_type(k)) != 0]; assert not bad, f"Unsupported curl_cffi aliases: {bad}"' && \
     pkg clean -ay && \
     rm -rf /var/cache/pkg/* /var/db/pkg/repos/* /var/db/pkg/repo-*.sqlite
 
